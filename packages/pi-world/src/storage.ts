@@ -998,7 +998,11 @@ async function createRun(world: World, runId: string, name?: string, traceAudien
     eventData: { deploymentId, workflowName: workflowNameFor(name ?? 'pi-harness'), executionContext: { ...EXECUTION_CONTEXT }, input: encode({ harness: 'pi-harness', ...(Object.keys(config).length ? { config } : {}) }) },
   } as never);
   await world.events.create(runId, { eventType: 'run_started' } as never, { eventCount: 1 } as never);
-  // world-vercel reserves the run's ULID for its start hook. Give the journal its own.
+  // Like the kernel's inbox hook, the journal needs a fresh `hook_<ULID>`.
+  // world-vercel requires that shape and reserves the run's ULID for its
+  // start hook. Readers find the journal by token, so sessions that used
+  // the run's ULID or the older `hook_journal_<ULID>` still open.
+  //
   // Not a webhook: Worlds treat a hook that does not say so as public, and
   // the journal's token is guessable from the session id.
   await world.events.create(
