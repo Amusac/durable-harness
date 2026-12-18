@@ -2,4 +2,4 @@
 "durable-harness": patch
 ---
 
-Support batched storage commits in pi-durable 1.5 and later while keeping earlier sessions readable.
+`durable-harness/pi-durable`: `WorldStorage` supports the batched `Storage.commit()` of `@earendil-works/pi-durable` 1.5 and later, so turns run on those versions. Earlier versions keep working.

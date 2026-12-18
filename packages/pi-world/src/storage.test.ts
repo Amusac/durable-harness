@@ -96,6 +96,30 @@ describe('batched commits', () => {
     await reopened.close(ctx);
   });
 
+  it('stops between batches when the process dies after its first write, before any receipt', async () => {
+    const { world, id, storage, batch, receipts, receive } = await fixture();
+    const create = world.events.create.bind(world.events);
+    let landed!: () => void;
+    const firstWrite = new Promise<void>((resolve) => (landed = resolve));
+    const writes = vi.spyOn(world.events, 'create').mockImplementation(async (...args) => {
+      const result = await create(...args);
+      storage.abandon();
+      landed();
+      return result;
+    });
+    let settled = false;
+    const commit = storage.commit([await batch(), await batch()], receive, ctx);
+    void commit.finally(() => (settled = true));
+    await firstWrite;
+
+    const reopened = await worldStorage(world, id);
+    expect((await reopened.scanConversations({}, 10, undefined, ctx)).items).toHaveLength(1);
+    expect(writes).toHaveBeenCalledTimes(1);
+    expect(receipts).toEqual([]);
+    expect(settled).toBe(false);
+    await reopened.close(ctx);
+  });
+
   it('reports only confirmed batches after a lost reply and replays the write that landed', async () => {
     const { world, id, storage, batch, receipts, receive } = await fixture();
     const create = world.events.create.bind(world.events);

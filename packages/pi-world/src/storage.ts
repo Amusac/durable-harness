@@ -453,18 +453,8 @@ async function hasLiveTasks(memory: Storage, context: Context): Promise<boolean>
 
 type Batch = readonly StorageWrite[];
 type Receive = (index: number, seq: Seq) => void;
-type TaggedResult = { kind: 'stored'; stored: number } | { kind: 'refused'; stored: number; refused: unknown };
-type StorageResult = Awaited<ReturnType<Storage['commit']>>;
-type BatchResult = StorageResult extends Seq ? TaggedResult : StorageResult;
-
-// Pi 1.5 and 1.6.0 return { stored }, later versions add a kind tag.
-// Ask the installed peer once, on an empty group outside the session.
-let untagged: boolean | undefined;
-async function untaggedResult(context: Context): Promise<boolean> {
-  const memory = new MemoryStorage();
-  const result: unknown = await Reflect.apply(memory.commit, memory, [[], () => {}, context]);
-  return typeof result === 'object' && result !== null && !('kind' in result);
-}
+/** pi-durable 1.6.1's `CommitResult`. Versions 1.5.0 through 1.6.0 read `stored` and `refused` and ignore the tag. */
+type BatchResult = { kind: 'stored'; stored: number } | { kind: 'refused'; stored: number; refused: unknown };
 
 /**
  * A Pi `Storage` whose source of truth is a Workflow run's event log: the
@@ -809,17 +799,20 @@ export class WorldStorage implements Storage {
 
   commit(writes: Batch, context: Context): Promise<Seq>;
   commit(batches: readonly Batch[], receive: Receive, context: Context): Promise<BatchResult>;
-  commit(...args: [Batch, Context] | [readonly Batch[], Receive, Context]): Promise<Seq | TaggedResult | { stored: number; refused?: unknown }> {
+  commit(...args: [Batch, Context] | [readonly Batch[], Receive, Context]): Promise<Seq | BatchResult> {
+    // A dead process's work never lands, and nothing it waits on settles.
     if (this.dead) return new Promise<never>(() => {});
     if (this.closing) return Promise.reject(new Error('pi-world: storage is closed'));
-    const run = this.queue.then(async () => {
+    const run = this.queue.then(async (): Promise<Seq | BatchResult> => {
+      // Abandoned while this one waited its turn: it never lands either.
       if (this.dead) return new Promise<never>(() => {});
       if (this.fenced) throw this.fenced;
+      // Validate before anything is written: a commit Pi's own storage would
+      // refuse never reaches the log.
       // Before pi-durable 1.5 a call stored one batch and returned its sequence.
       if (args.length === 2) return this.append(this.memory.prepareCommit(args[0]), args[1]);
 
       const [batches, receive, context] = args;
-      untagged ??= await untaggedResult(context);
       const seqs: Seq[] = [];
       try {
         for (const writes of batches) {
@@ -828,17 +821,26 @@ export class WorldStorage implements Storage {
           try {
             prepared = this.memory.prepareCommit(writes);
           } catch (refused) {
-            return untagged ? { stored: seqs.length, refused } : { kind: 'refused' as const, stored: seqs.length, refused };
+            // Pi fails the Session, but Storage can accept another commit.
+            // Release the backstop without aborting the sandbox link.
+            if (this.own) {
+              this.own.release();
+              this.releaseAnchor(this.own.anchor);
+              this.own = undefined;
+            }
+            this.endBusy();
+            return { kind: 'refused', stored: seqs.length, refused };
           }
           seqs.push(await this.append(prepared, context));
         }
-        return untagged ? { stored: seqs.length } : { kind: 'stored' as const, stored: seqs.length };
+        return { kind: 'stored', stored: seqs.length };
       } finally {
         // Even if a later write lost its reply, earlier receipts stand.
         if (!this.dead) for (const [index, seq] of seqs.entries()) receive(index, seq);
       }
     });
-    // A rejection poisons the session. A validation refusal leaves it usable.
+    // A rejected commit (fenced, or an outcome this storage cannot know): Pi
+    // has poisoned the session, so this writer holds nothing any more.
     run.catch(() => this.letGo());
     this.queue = run.catch(() => {});
     return run;
