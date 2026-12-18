@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { workspaceTools } from './agent.ts';
 import { worldStorage } from './index.ts';
 import { JournalReader } from './reader.ts';
-import { decodeJournalPayload, encodeJournalEntry, journalHookId, journalToken } from './storage.ts';
+import { decodeJournalPayload, encodeJournalEntry, journalToken } from './storage.ts';
 
 const ctx = BACKGROUND_CONTEXT;
 const ULID = '[0-7][0-9A-HJKMNP-TV-Z]{25}';
@@ -49,6 +49,7 @@ function vercelRules(world: World, violations: string[]): World {
     const problems: string[] = [];
     if (!RUN_ID.test(runId)) problems.push(`run id ${runId}`);
     if (data.correlationId !== undefined && !CORRELATION_ID.test(data.correlationId)) problems.push(`${data.eventType} correlationId ${data.correlationId}`);
+    if (data.eventType === 'hook_created' && data.correlationId === `hook_${runId.slice(5)}`) problems.push('400 start-hook-id-reserved');
     const field = getEventDataPayloadField(data.eventType);
     const value = field ? data.eventData?.[field] : undefined;
     if (value !== undefined && !(value instanceof Uint8Array)) problems.push(`${data.eventType} eventData.${field} is ${typeof value}`);
@@ -100,23 +101,6 @@ function agent(world: World, answers: Parameters<ReturnType<typeof fauxProvider>
   };
 }
 
-describe('journalHookId', () => {
-  it('is `hook_` and the run ULID, an id world-vercel accepts', () => {
-    const runId = 'wrun_01M4A12TY5Y4X81YB6ZFCQGKYR';
-    expect(journalHookId(runId)).toBe('hook_01M4A12TY5Y4X81YB6ZFCQGKYR');
-    expect(journalHookId(runId)).toMatch(CORRELATION_ID);
-    // The id the storage wrote before, which world-vercel refused.
-    expect(`hook_journal_${runId.slice(5)}`).not.toMatch(CORRELATION_ID);
-  });
-
-  it('is a fresh `hook_<ULID>` for a run id that is not `wrun_<ULID>`', () => {
-    for (const runId of ['wrun_test', 'session-1', 'wrun_01m4a12ty5y4x81yb6zfcqgkyr']) {
-      expect(journalHookId(runId)).toMatch(CORRELATION_ID);
-    }
-    expect(journalHookId('wrun_test')).not.toBe(journalHookId('wrun_test'));
-  });
-});
-
 describe('journal payloads', () => {
   it('are bytes in the kernel codec, and read back exactly, `__proto__` keys and lone surrogates too', () => {
     const entry = JSON.parse('{"v":1,"after":3,"seq":7,"writes":[{"__proto__":{"x":"a\\ud800b"},"s":"<script>\\u2028"}],"by":"pi_1"}');
@@ -151,7 +135,8 @@ describe('a session on world-vercel rules', () => {
 
     const log = await events(world, sessionId);
     const hook = log.find((e) => e.eventType === 'hook_created');
-    expect(hook?.correlationId).toBe(journalHookId(sessionId));
+    expect(hook?.correlationId).toMatch(CORRELATION_ID);
+    expect(hook?.correlationId).not.toBe(`hook_${sessionId.slice(5)}`);
     const commits = log.filter((e) => e.eventType === 'hook_received');
     expect(commits.length).toBeGreaterThan(3);
     expect(commits.every((e) => e.correlationId === hook?.correlationId && (e.eventData as { payload: unknown }).payload instanceof Uint8Array)).toBe(true);
