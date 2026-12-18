@@ -34,8 +34,8 @@ an `interrupted` error result. All Pi needs is a `Storage`.
 
 - **The session is a workflow run.** `worldStorage(world, sessionId)` opens
   the run (creating it, with a journal hook, when the World has never seen
-  the id). The journal hook's id is `hook_` and the run's ULID
-  (`journalHookId`); readers find it by its token, `pi:<run>:journal`.
+  the id). The journal hook's id is `hook_` and a fresh ULID.
+  Readers find it by its token, `pi:<run>:journal`.
 - **Each Pi commit is one World event**: a `hook_received` on the journal
   hook carrying the commit's writes and Pi sequence as JSON text, wrapped as
   one string in the kernel's `devl` payload codec (`encodeJournalEntry`), so
